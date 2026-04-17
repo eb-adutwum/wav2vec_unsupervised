@@ -12,7 +12,9 @@ VAL_DATASETS=$2 #/path/to/unlabelled/validation_audio_data
 TEST_DATASETS=$3
 UNLABELLED_TEXT=$4 #/path/to/unlabelled_text_file 
 
-source utils.sh
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/utils.sh"
+AUDIO_EXT="${AUDIO_EXT:-flac}"
 
 
 # ==================== HELPER FUNCTIONS ====================
@@ -99,7 +101,7 @@ create_manifests_train() {
     python "$FAIRSEQ_ROOT/examples/wav2vec/wav2vec_manifest.py" \
         "$TRAIN_DATASETS" \
         --dest "$MANIFEST_DIR" \
-        --ext wav \
+        --ext "$AUDIO_EXT" \
         --valid-percent 0 # Force 100% to train.tsv
 
     # Check if the command was successful
@@ -135,7 +137,7 @@ create_manifests_val() {
     python "$FAIRSEQ_ROOT/examples/wav2vec/wav2vec_manifest.py" \
         "$VAL_DATASETS" \
         --dest "$TEMP_VAL_DIR" \
-        --ext wav \
+        --ext "$AUDIO_EXT" \
         --valid-percent 1.0 # Force 100% to valid.tsv
 
     local python_exit_code=$?
@@ -182,7 +184,7 @@ create_manifests_test() {
     python "$FAIRSEQ_ROOT/examples/wav2vec/wav2vec_manifest.py" \
         "$TEST_DATASETS" \
         --dest "$MANIFEST_TEST_DIR" \
-        --ext wav \
+        --ext "$AUDIO_EXT" \
         --valid-percent 0 # Force 100% to train.tsv
 
     # Check if the command was successful
@@ -269,7 +271,7 @@ create_manifests_nonsil_train() {
     python "$FAIRSEQ_ROOT/examples/wav2vec/wav2vec_manifest.py" \
         "$NONSIL_AUDIO/train" \
         --dest "$MANIFEST_NONSIL_DIR" \
-        --ext wav \
+        --ext "$AUDIO_EXT" \
         --valid-percent 0 
 
     # Check if the command was successful
@@ -301,7 +303,7 @@ create_manifests_nonsil_val() {
     python "$FAIRSEQ_ROOT/examples/wav2vec/wav2vec_manifest.py" \
         "$NONSIL_AUDIO/val" \
         --dest "$TEMP_VAL_DIR" \
-        --ext wav \
+        --ext "$AUDIO_EXT" \
         --valid-percent 1.0
     local python_exit_code=$?
 
@@ -331,6 +333,7 @@ create_manifests_nonsil_val() {
 prepare_audio() {
 
    local step_name="prepare_audio"
+   local force_rerun="${PREPARE_AUDIO_FORCE_RERUN:-0}"
    export FAIRSEQ_ROOT=$FAIRSEQ_ROOT
    # export KALDI_ROOT=$KALDI_ROOT
    # export KALDI_ROOT="$DIR_PATH/pykaldi/tools/kaldi"
@@ -342,6 +345,24 @@ prepare_audio() {
 
    export KENLM_ROOT="$KENLM_ROOT"
 
+   if ! [[ "$AUDIO_FEATURE_DIM" =~ ^[0-9]+$ ]] || [ "$AUDIO_FEATURE_DIM" -le 0 ]; then
+        log "ERROR: AUDIO_FEATURE_DIM must be a positive integer (got: $AUDIO_FEATURE_DIM)"
+        exit 1
+   fi
+   if ! [[ "$AUDIO_FEATURE_LAYER" =~ ^[0-9]+$ ]] || [ "$AUDIO_FEATURE_LAYER" -le 0 ]; then
+        log "ERROR: AUDIO_FEATURE_LAYER must be a positive integer (got: $AUDIO_FEATURE_LAYER)"
+        exit 1
+   fi
+   if [[ "$force_rerun" != "0" && "$force_rerun" != "1" ]]; then
+        log "ERROR: PREPARE_AUDIO_FORCE_RERUN must be 0 or 1 (got: $force_rerun)"
+        exit 1
+   fi
+
+   if [ "$force_rerun" -eq 1 ] && [ -f "$CHECKPOINT_FILE" ]; then
+        sed -i "/^$step_name:IN_PROGRESS$/d;/^$step_name:COMPLETED$/d" "$CHECKPOINT_FILE"
+        log "PREPARE_AUDIO_FORCE_RERUN=1 set: cleared prior checkpoint markers for '$step_name'"
+   fi
+
 
    if is_completed "$step_name"; then
         log "Skipping audio preparation (already completed)"
@@ -349,9 +370,11 @@ prepare_audio() {
     fi
     
     log "audio preparation"
+    log "Prepare-audio params: dim=$AUDIO_FEATURE_DIM layer=$AUDIO_FEATURE_LAYER"
+    log "Prepare-audio output dir: $TASK_DATA_DIR"
     mark_in_progress "$step_name"
 
-    zsh "$FAIRSEQ_ROOT/examples/wav2vec/unsupervised/scripts/prepare_audio.sh" "$MANIFEST_NONSIL_DIR" $CLUSTERING_DIR $MODEL 512 14
+    zsh "$FAIRSEQ_ROOT/examples/wav2vec/unsupervised/scripts/prepare_audio.sh" "$MANIFEST_NONSIL_DIR" "$CLUSTERING_DIR" "$MODEL" "$AUDIO_FEATURE_DIM" "$AUDIO_FEATURE_LAYER"
 
 
     # Check if the command was successful
@@ -379,7 +402,19 @@ prepare_text() {
         return 0
     fi
 
-    log "audio preparation."
+    if is_in_progress "$step_name"; then
+        log "Recovering partial text preparation run by cleaning stale text artifacts"
+        rm -f "$TEXT_OUTPUT/dict.txt" \
+              "$TEXT_OUTPUT/words.txt" \
+              "$TEXT_OUTPUT/lm.upper.lid.txt" \
+              "$TEXT_OUTPUT/lexicon.lst" \
+              "$TEXT_OUTPUT/lexicon_filtered.lst" \
+              "$TEXT_OUTPUT/kenlm.wrd.o40003.arpa" \
+              "$TEXT_OUTPUT/kenlm.wrd.o40003.bin"
+        rm -rf "$TEXT_OUTPUT/phones"
+    fi
+
+    log "text preparation."
     mark_in_progress "$step_name"
     replace_std_endl $ADD_SELF_LOOP_SIMPLE  # this replaces the fixes error caused by the old script std::endl with \n
     zsh "$FAIRSEQ_ROOT/examples/wav2vec/unsupervised/scripts/prepare_text.sh" $LANG $UNLABELLED_TEXT $TEXT_OUTPUT $MIN_PHONES $PHONEMIZER "$FASTTEXT_LIB_MODEL" 0.25 

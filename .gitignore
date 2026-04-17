@@ -1,0 +1,17 @@
+# Local environment
+venv/
+app.log
+
+# Data and model artifacts
+data/
+multirun/
+outputs/
+gan_runs/
+quick_runs/
+pre-trained/
+kenlm/
+lid_model/
+rVADfast/
+
+# Local nested clone
+fairseq_/

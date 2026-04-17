@@ -18,7 +18,7 @@ activate_venv
  #therefore it is advisable to manually provide the path to the exact checkpoint to use under the variable $CHECKPOINT_DIR  in the run_wav2vec.sh script
  
 
-#Transcriptions from the GAN model 
-#     transcription_gans_viterbi: outputs phonetic transcription in variable name $GANS_OUTPUT_PHONES
-
-    transcription_gans_viterbi  #for these we need both train and validation since the train will be used by the HMM
+# End-to-end eval:
+# 1) decode test subset with viterbi
+# 2) compute PER (exact from test_ref_units when available; otherwise lexicon/transcript fallback)
+run_eval_pipeline

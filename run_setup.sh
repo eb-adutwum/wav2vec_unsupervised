@@ -3,6 +3,10 @@
 # Source the implementation file to load all functions
 source "$(dirname "$0")/setup_functions.sh"
 
+FORCE_CPU_ONLY="${FORCE_CPU_ONLY:-1}"
+INSTALL_FLASHLIGHT="${INSTALL_FLASHLIGHT:-0}"
+INSTALL_KENLM="${INSTALL_KENLM:-0}"
+INSTALL_GPU_DRIVERS="${INSTALL_GPU_DRIVERS:-0}"
 
 # Calling functions defined in setup_functions.sh
 log "Starting custom setup sequence..."
@@ -15,15 +19,21 @@ basic_dependencies
 # Install essential system packages and libraries required for compilation 
 
 #the if statements, checks for the presence of a gpu.
-if lspci | grep -iq "nvidia"; then
+if [ "$FORCE_CPU_ONLY" = "1" ]; then
+    echo "FORCE_CPU_ONLY=1 set. Using CPU-only mode."
+elif lspci | grep -iq "nvidia"; then
     echo "NVIDIA GPU detected. Proceeding with GPU setup..."
 
-    cuda_installation
+    if [ "$INSTALL_GPU_DRIVERS" = "1" ]; then
+        cuda_installation
     # Install the NVIDIA CUDA Toolkit. This provides the compiler (nvcc) and 
     # libraries needed for GPU acceleration of deep learning frameworks.
     
     # nvidia_drivers_installation
-    gpu_drivers_installation
+        gpu_drivers_installation
+    else
+        echo "INSTALL_GPU_DRIVERS=0 set. Skipping GPU driver/CUDA installation."
+    fi
     # Install or update the proprietary NVIDIA GPU drivers to ensure hardware 
     # is correctly recognized and accessible by CUDA.
 else
@@ -53,14 +63,22 @@ install_fairseq
 # This library is typically used to implement and train state-of-the-art 
 # models like Wav2Vec 2.0 and Transformer networks.
 
-install_flashlight #installs flashlight-text and flashlight-sequence
+if [ "$INSTALL_FLASHLIGHT" = "1" ]; then
+    install_flashlight #installs flashlight-text and flashlight-sequence
+else
+    log "Skipping Flashlight install (set INSTALL_FLASHLIGHT=1 to enable)."
+fi
 # This is often used for fast decoding in speech recognition models.
 
 # ===============================================
 # 3. DOMAIN-SPECIFIC TOOLS
 # ===============================================
 
-install_kenlm
+if [ "$INSTALL_KENLM" = "1" ]; then
+    install_kenlm
+else
+    log "Skipping KenLM install (set INSTALL_KENLM=1 to enable)."
+fi
 # Install the KenLM language modeling toolkit. This is crucial for 
 # integrating a language model during the decoding phase of speech 
 # recognition to improve transcription accuracy.

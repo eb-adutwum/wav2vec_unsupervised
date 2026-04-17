@@ -39,6 +39,28 @@ command_exists() {
     command -v "$1" >/dev/null 2>&1
 }
 
+can_run_privileged() {
+    if [ "$(id -u)" -eq 0 ]; then
+        return 0
+    fi
+    sudo -n true >/dev/null 2>&1
+}
+
+run_privileged() {
+    if [ "$(id -u)" -eq 0 ]; then
+        "$@"
+        return $?
+    fi
+
+    if can_run_privileged; then
+        sudo -n "$@"
+        return $?
+    fi
+
+    log "[WARN] Skipping privileged command (sudo unavailable in non-interactive mode): $*"
+    return 0
+}
+
 get_system_cuda_suffix() {
     if ! command -v nvcc --version >/dev/null 2>&1; then
         log "ERROR: nvcc (NVIDIA CUDA Compiler) not found in PATH. Cannot determine CUDA version for GPU packages."
@@ -58,29 +80,46 @@ create_dirs() {
 # ==================== SETUP STEPS ====================
 setup_venv() {
     log "Setting up Python virtual environment..."
-    
-     #setting up pyenv to tackle linkage errors, protobuf requires a python environment which is not static 
-    export PYENV_ROOT="$HOME/.pyenv"
+    local use_pyenv="${USE_PYENV:-0}"
+    local python_bin="${PYTHON_BIN:-python3}"
 
-    # Install pyenv ONLY if not already installed
-    if [ ! -d "$PYENV_ROOT" ]; then
-        curl -fsSL https://pyenv.run | bash
+    if [ "$use_pyenv" = "1" ]; then
+        # setting up pyenv to tackle linkage errors, protobuf requires a python environment which is not static
+        export PYENV_ROOT="$HOME/.pyenv"
+
+        # Install pyenv ONLY if not already installed
+        if [ ! -d "$PYENV_ROOT" ]; then
+            curl -fsSL https://pyenv.run | bash
             export PYENV_ROOT="$HOME/.pyenv"
             [[ -d $PYENV_ROOT/bin ]] && export PATH="$PYENV_ROOT/bin:$PATH"
             eval "$(pyenv init - bash)"
-        echo "Detected Python version: $PYTHON_VERSION"
-        env PYTHON_CONFIGURE_OPTS="--enable-shared" pyenv install $PYTHON_VERSION
-        pyenv local $PYTHON_VERSION
+            echo "Detected Python version: $PYTHON_VERSION"
+            env PYTHON_CONFIGURE_OPTS="--enable-shared" pyenv install $PYTHON_VERSION
+            pyenv local $PYTHON_VERSION
+        else
+            log "Python $PYENV_ROOT already installed."
+        fi
+        python_bin="python3"
     else
-        log "Python $PYENV_ROOT already installed."
+        log "USE_PYENV=0 set. Using system python3 for venv."
+        if command_exists python3.10; then
+            python_bin="python3.10"
+        else
+            local py_mm
+            py_mm=$(python3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
+            if [ "$py_mm" != "3.10" ]; then
+                log "[ERROR] python3.10 not found and system python is $py_mm. This fairseq fork requires Python 3.10."
+                log "[ERROR] Install python3.10 or rerun with USE_PYENV=1 after installing build deps."
+                return 1
+            fi
+        fi
     fi
    
     
     if [ -d "$VENV_PATH" ]; then
         log "Virtual environment already exists at $VENV_PATH"
     else
-        # python${PYTHON_VERSION} -m venv "$VENV_PATH"
-        python3 -m venv "$VENV_PATH"
+        "$python_bin" -m venv "$VENV_PATH"
         log "Created virtual environment at $VENV_PATH"
     fi
     
@@ -92,13 +131,13 @@ setup_venv() {
 
 #installing_python_basic_dependencies
 basic_dependencies(){
-    sudo apt-get update
+    run_privileged apt-get update
     # Install Python 3, pip, and essential development packages (for compiling C extensions)
-    sudo apt-get install -y python3 python3-pip python3-dev build-essential 
-    sudo apt-get install autoconf automake cmake curl g++ git graphviz libatlas3-base libtool make pkg-config subversion unzip wget zlib1g-dev gfortran
-    sudo apt update
-    sudo apt install -y build-essential libssl-dev zlib1g-dev libbz2-dev libreadline-dev libsqlite3-dev libncursesw5-dev xz-utils tk-dev libffi-dev liblzma-dev wget curl
-    sudo apt install software-properties-common
+    run_privileged apt-get install -y python3 python3-pip python3-dev build-essential 
+    run_privileged apt-get install -y autoconf automake cmake curl g++ git graphviz libatlas3-base libtool make pkg-config subversion unzip wget zlib1g-dev gfortran
+    run_privileged apt-get update
+    run_privileged apt-get install -y build-essential libssl-dev zlib1g-dev libbz2-dev libreadline-dev libsqlite3-dev libncursesw5-dev xz-utils tk-dev libffi-dev liblzma-dev wget curl
+    run_privileged apt-get install -y software-properties-common
 
 }
 
@@ -139,11 +178,11 @@ gpu_drivers_installation(){
 
     # 2. Run the installation script
     echo "2. Running GPU driver installation script"
-    sudo python3 install_gpu_driver.py
+    run_privileged python3 install_gpu_driver.py
 
     # 3. Update package lists
     echo "3. Updating package lists..."
-    sudo apt-get update -y
+    run_privileged apt-get update -y
 
     # --- 4. Verify nvidia-smi and Fix PATH if necessary ---
     echo "4. Verifying installation location and fixing PATH..."
@@ -177,13 +216,17 @@ install_pytorch_and_other_packages() {
     source "$VENV_PATH/bin/activate"
   
     
-    pip install torch==2.3.0 torchvision==0.18.0 torchaudio==2.3.0 --index-url "https://download.pytorch.org/whl/cu121"
+    if command_exists nvcc; then
+        pip install torch==2.3.0 torchvision==0.18.0 torchaudio==2.3.0 --index-url "https://download.pytorch.org/whl/cu121"
+    else
+        pip install torch==2.3.0 torchvision==0.18.0 torchaudio==2.3.0 --index-url "https://download.pytorch.org/whl/cpu"
+    fi
 
     # Install other required packages
     pip install "numpy<2" scipy tqdm sentencepiece soundfile librosa editdistance tensorboardX packaging soundfile
     pip install npy-append-array h5py kaldi-io g2p_en
 
-    if ! command -v nvcc --version >/dev/null 2>&1; then
+    if ! command_exists nvcc; then
          pip install faiss-cpu
     else
         pip install faiss-gpu
@@ -191,7 +234,7 @@ install_pytorch_and_other_packages() {
     
     pip install ninja
     pip install torchcodec
-    sudo apt install zsh
+    run_privileged apt-get install -y zsh
     python -c "import nltk; nltk.download('averaged_perceptron_tagger_eng')" # we install this to efficiently use the phonemizer G2p
 
     log "PyTorch and related packages installed successfully."
@@ -264,11 +307,11 @@ install_kenlm() {
     log "Cloning and building KenLM..."
     cd "$INSTALL_ROOT"
 
-    sudo apt update
-    sudo apt install libeigen3-dev
+    run_privileged apt-get update
+    run_privileged apt-get install -y libeigen3-dev
 
-    sudo apt update
-    sudo apt install libboost-all-dev
+    run_privileged apt-get update
+    run_privileged apt-get install -y libboost-all-dev
 
     if [ -d "$KENLM_ROOT" ]; then
         log "KenLM repository already exists."
@@ -298,7 +341,7 @@ install_flashlight() {
     log "--- Installing Flashlight (Text and Sequence) ---"
     cd "$INSTALL_ROOT"
 
-    sudo apt-get install pybind11-dev
+    run_privileged apt-get install -y pybind11-dev
 
     # Ensure  nvcc is installed to before proceeding with GPU build
     log "Activating virtual environment: $VENV_PATH"
@@ -331,27 +374,30 @@ install_flashlight() {
     log "[INFO] Using CMake flag for Python bindings: $flashlight_python_flag (Verify this is correct!)"
 
     export USE_CUDA=1 # Set if building for CUDA
+    local use_cuda_flag="-DFLASHLIGHT_USE_CUDA=ON"
 
     if ! command -v nvcc &> /dev/null; then
         log "[INFO] nvcc not found. Switching to CPU-only build."
         use_cuda_flag="-DFLASHLIGHT_USE_CUDA=OFF"
         export USE_CUDA=0
+    fi
+
     # Explicitly point CMake to the Python executable in the venv for robustness
     local python_executable="$VENV_PATH/bin/python"
     cmake .. -DCMAKE_BUILD_TYPE=Release \
              -DPYTHON_EXECUTABLE="$python_executable" \
              "$flashlight_python_flag" \
-             "$use_cuda_flag" \
+             "$use_cuda_flag"
 
     # Build the C++ library AND Python bindings
     log "Building Flashlight sequence (C++ and Python)..."
-    cmake --build . --config Release --parallel "$(nproc)" \
+    cmake --build . --config Release --parallel "$(nproc)"
      
     # Install the Python Bindings into the ACTIVE virtual environment
     log "Installing Flashlight sequence Python bindings into venv..."
     # This assumes setup.py or similar is generated in the build directory.
     cd ..
-    pip install . \
+    pip install .
 
     log "[PASS] Flashlight Python bindings installed via pip."
 
