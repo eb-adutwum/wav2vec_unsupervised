@@ -86,7 +86,7 @@ train_gans(){
     log "Adversarial loss mode: $adversarial_loss"
     log "Regularizers (smoothness/code/gp/mmi): $smoothness_weight/$code_penalty/$gradient_penalty/$mmi_weight"
     log "Learning rates (G/D): $generator_lr/$discriminator_lr"
-    log "Generator architecture: single causal Conv1d (kernel=4, paper-style)"
+    log "Generator architecture: single non-causal Conv1d (kernel=4, paper-style)"
     log "Task data dir: $TASK_DATA_DIR"
     log "Model input_dim: $model_input_dim"
     log "Force rerun mode: $force_rerun"
